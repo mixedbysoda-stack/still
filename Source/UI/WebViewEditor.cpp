@@ -15,7 +15,6 @@ StillWebViewEditor::StillWebViewEditor (StillProcessor& proc)
     : juce::AudioProcessorEditor (proc), processor (proc)
 {
     setResizable (false, false);
-    setSize (kWidth, kHeight);
 
     juce::WebBrowserComponent::Options opts;
 
@@ -41,6 +40,10 @@ StillWebViewEditor::StillWebViewEditor (StillProcessor& proc)
     deltaAttach    = std::make_unique<juce::WebToggleButtonParameterAttachment> (param (processor, "delta"), deltaRelay, nullptr);
 
     webView->goToURL (juce::WebBrowserComponent::getResourceProviderRoot());
+
+    // Size LAST: setSize() fires resized(), which needs webView alive to get bounds.
+    // (Calling it before creation leaves the WebView at 0x0 — blank editor.)
+    setSize (kWidth, kHeight);
 
     startTimerHz (30);
 }
