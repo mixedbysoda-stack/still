@@ -5,6 +5,7 @@
 #include <juce_dsp/juce_dsp.h>
 #include "DSP/NoiseFloorTracker.h"
 #include "DSP/ExpanderGain.h"
+#include "DSP/MultibandSplitter.h"
 
 static int failures = 0;
 #define CHECK(cond, name) do { \
@@ -123,10 +124,53 @@ static void runExpanderGainTests()
     }
 }
 
+static void runSplitterTests()
+{
+    const double sr = 48000.0;
+
+    { // flat reconstruction: band sum has same magnitude response as input (white noise RMS, octave bins)
+        MultibandSplitter split; split.prepare (sr);
+        const int n = (int) sr * 2;
+        auto in = makeNoise (n, -20.0f, 3);
+        std::vector<float> sum ((size_t) n);
+        float bands[MultibandSplitter::kNumBands];
+        for (int i = 0; i < n; ++i)
+        {
+            split.processSample (in[(size_t) i], bands);
+            float s = 0; for (float b : bands) s += b;
+            sum[(size_t) i] = s;
+        }
+        // skip first 0.25s of filter settling
+        std::vector<float> a (in.begin() + (int) (sr / 4), in.end());
+        std::vector<float> b (sum.begin() + (int) (sr / 4), sum.end());
+        CHECK (std::abs (rmsDb (a) - rmsDb (b)) < 0.5f, "band sum RMS matches input (±0.5dB)");
+    }
+
+    { // band selectivity: 1 kHz sine lands overwhelmingly in band 3 (700–1500)
+        MultibandSplitter split; split.prepare (sr);
+        const int n = (int) sr;
+        std::array<double, MultibandSplitter::kNumBands> energy {};
+        float bands[MultibandSplitter::kNumBands];
+        for (int i = 0; i < n; ++i)
+        {
+            const float x = std::sin (2.0f * 3.14159265f * 1000.0f * (float) i / (float) sr);
+            split.processSample (x, bands);
+            if (i > (int) sr / 4)
+                for (int k = 0; k < MultibandSplitter::kNumBands; ++k)
+                    energy[(size_t) k] += (double) bands[k] * bands[k];
+        }
+        int best = 0;
+        for (int k = 1; k < MultibandSplitter::kNumBands; ++k)
+            if (energy[(size_t) k] > energy[(size_t) best]) best = k;
+        CHECK (best == 3, "1kHz sine dominates band 3 (700-1500Hz)");
+    }
+}
+
 int main()
 {
     runNoiseFloorTrackerTests();
     runExpanderGainTests();
+    runSplitterTests();
     std::printf ("%d failure(s)\n", failures);
     return failures;
 }
