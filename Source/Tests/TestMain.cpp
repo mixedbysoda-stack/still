@@ -101,6 +101,24 @@ static void runNoiseFloorTrackerTests()
             est = t.processBlock (noise2.data() + i, block);
         CHECK (est > -55.0f && est < -40.0f, "floor holds through 1s silence, valid within 0.5s of resume");
     }
+
+    { // leading-silence phase sweep: prime must not fire on a silence-diluted window mean.
+      // Offsets chosen so silence ends at different points inside a 150 ms sub-window.
+        const int offMs[] = { 30, 75, 120 };
+        for (int off : offMs)
+        {
+            NoiseFloorTracker t; t.prepare (sr);
+            std::vector<float> zeros ((size_t) sr + (size_t) (sr * off / 1000.0), 0.0f);
+            t.processBlock (zeros.data(), (int) zeros.size());
+            auto noise = makeNoise ((int) (sr * 0.3), -45.0f, 33);   // 0.3 s of first signal
+            const float est = t.processBlock (noise.data(), (int) noise.size());
+            char name[112];
+            std::snprintf (name, sizeof (name),
+                           "leading silence +%dms phase: floor within 5dB of -45 at 0.3s (got %.1f)",
+                           off, est);
+            CHECK (std::abs (est - (-45.0f)) < 5.0f, name);
+        }
+    }
 }
 
 static void runExpanderGainTests()

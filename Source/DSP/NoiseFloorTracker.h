@@ -45,6 +45,20 @@
     non-silent window arrives, then snaps on prime. When noise resumes -- even
     much quieter noise than before -- the unlimited fall path plus the min-of-10
     ring bring the floor down promptly (a single quieter window wins the min).
+
+    Silence->signal boundary (leading-silence prime): a window-level guard alone
+    is not enough. If LEADING silence (session load, transport zeros, bounce
+    pre-roll) ends PAST the half-window point, the running-mean prime fires at
+    the guard-crossing instant on a silence-DILUTED mean (zeros averaged with the
+    first signal samples in the same sub-window) -- the floor primes at
+    ~-90..-75 dB and the +6 dB/s rise leaves ~3-6 s of dead suppression on ~50%
+    of first plays. Fix: samples are accumulated in 256-sample mini-chunks; when
+    a mini-chunk completes, if its mean power is below kSilencePower the whole
+    sub-window accumulator restarts (subSum = 0, subCount = 0), otherwise the
+    chunk is folded in. So neither the prime nor a straddling window ever
+    includes silence dilution -- the first admitted running mean after silence is
+    built from (near-)pure signal, off by at most one 256-sample straddling
+    chunk (~5 ms, < 0.5 dB).
 */
 struct NoiseFloorTracker
 {
@@ -61,6 +75,8 @@ struct NoiseFloorTracker
     {
         subSum = 0.0;
         subCount = 0;
+        chunkSum = 0.0;
+        chunkCount = 0;
         ring.fill (1.0e30f);
         ringIdx = 0;
         ringFilled = false;
@@ -74,20 +90,39 @@ struct NoiseFloorTracker
     {
         for (int i = 0; i < n; ++i)
         {
-            subSum += (double) x[i] * (double) x[i];
-            ++subCount;
+            // Accumulate into a 256-sample mini-chunk first (works for n == 1 calls).
+            chunkSum += (double) x[i] * (double) x[i];
+            ++chunkCount;
 
-            if (subCount >= subWindowLen)
+            if (chunkCount >= kChunkLen)
             {
-                const float windowMean = (float) (subSum / (double) subWindowLen);
-                if (windowMean >= kSilencePower)    // silent windows carry no info: don't push
+                if (chunkSum / (double) chunkCount < (double) kSilencePower)
                 {
-                    ring[(size_t) ringIdx] = windowMean;
-                    ringIdx = (ringIdx + 1) % (int) ring.size();
-                    ringFilled = true;
+                    // Silent chunk: restart the sub-window at the silence->signal
+                    // boundary so no window mean is ever silence-diluted.
+                    subSum = 0.0;
+                    subCount = 0;
                 }
-                subSum = 0.0;                        // accumulators reset regardless
-                subCount = 0;
+                else
+                {
+                    subSum += chunkSum;             // fold the clean chunk in
+                    subCount += chunkCount;
+                }
+                chunkSum = 0.0;
+                chunkCount = 0;
+
+                if (subCount >= subWindowLen)
+                {
+                    const float windowMean = (float) (subSum / (double) subCount);
+                    if (windowMean >= kSilencePower) // silent windows carry no info: don't push
+                    {
+                        ring[(size_t) ringIdx] = windowMean;
+                        ringIdx = (ringIdx + 1) % (int) ring.size();
+                        ringFilled = true;
+                    }
+                    subSum = 0.0;                    // accumulators reset regardless
+                    subCount = 0;
+                }
             }
 
             // Partial (running) window mean, and whether it carries information.
@@ -134,9 +169,10 @@ struct NoiseFloorTracker
 
 private:
     static constexpr float kSilencePower = 1.0e-9f;   // ~-90 dBFS mean power: treat as silence
+    static constexpr int   kChunkLen = 256;           // silence-boundary detection granularity
     double sr = 48000.0;
-    double subSum = 0.0;
-    int subWindowLen = 7200, halfWindow = 3600, subCount = 0;
+    double subSum = 0.0, chunkSum = 0.0;
+    int subWindowLen = 7200, halfWindow = 3600, subCount = 0, chunkCount = 0;
     std::array<float, 10> ring {};
     int ringIdx = 0;
     bool ringFilled = false;
