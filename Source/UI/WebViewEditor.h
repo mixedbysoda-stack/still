@@ -19,7 +19,7 @@ private:
     void timerCallback() override;
     std::optional<juce::WebBrowserComponent::Resource> provideResource (const juce::String& url);
 
-    StillProcessor& processor;
+    StillProcessor& proc;
 
     // Relays must outlive the WebBrowserComponent built from them.
     juce::WebSliderRelay        suppressRelay { "suppress" };

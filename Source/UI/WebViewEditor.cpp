@@ -11,8 +11,8 @@ namespace
     }
 }
 
-StillWebViewEditor::StillWebViewEditor (StillProcessor& proc)
-    : juce::AudioProcessorEditor (proc), processor (proc)
+StillWebViewEditor::StillWebViewEditor (StillProcessor& p)
+    : juce::AudioProcessorEditor (p), proc (p)
 {
     setResizable (false, false);
 
@@ -35,9 +35,9 @@ StillWebViewEditor::StillWebViewEditor (StillProcessor& proc)
     webView = std::make_unique<juce::WebBrowserComponent> (opts);
     addAndMakeVisible (*webView);
 
-    suppressAttach = std::make_unique<juce::WebSliderParameterAttachment> (param (processor, "suppress"), suppressRelay, nullptr);
-    outputAttach   = std::make_unique<juce::WebSliderParameterAttachment> (param (processor, "output"),   outputRelay,   nullptr);
-    deltaAttach    = std::make_unique<juce::WebToggleButtonParameterAttachment> (param (processor, "delta"), deltaRelay, nullptr);
+    suppressAttach = std::make_unique<juce::WebSliderParameterAttachment> (param (proc, "suppress"), suppressRelay, nullptr);
+    outputAttach   = std::make_unique<juce::WebSliderParameterAttachment> (param (proc, "output"),   outputRelay,   nullptr);
+    deltaAttach    = std::make_unique<juce::WebToggleButtonParameterAttachment> (param (proc, "delta"), deltaRelay, nullptr);
 
     webView->goToURL (juce::WebBrowserComponent::getResourceProviderRoot());
 
@@ -85,9 +85,9 @@ void StillWebViewEditor::timerCallback()
         return;
 
     juce::DynamicObject::Ptr obj = new juce::DynamicObject();
-    obj->setProperty ("in",      (double) processor.getInLevel());
-    obj->setProperty ("removed", (double) processor.getRemovedLevel());
-    obj->setProperty ("gr",      (double) processor.getGainReductionDb());
+    obj->setProperty ("in",      (double) proc.getInLevel());
+    obj->setProperty ("removed", (double) proc.getRemovedLevel());
+    obj->setProperty ("gr",      (double) proc.getGainReductionDb());
     webView->emitEventIfBrowserIsVisible (juce::Identifier ("levelUpdate"), juce::var (obj.get()));
 }
 
