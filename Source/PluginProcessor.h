@@ -2,6 +2,7 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_dsp/juce_dsp.h>
+#include "DSP/StillEngine.h"
 
 class StillProcessor : public juce::AudioProcessor
 {
@@ -45,6 +46,11 @@ private:
     juce::AudioProcessorValueTreeState apvts { *this, nullptr, "PARAMS", createLayout() };
 
     std::atomic<float> inLevel { 0.0f }, removedLevel { 0.0f }, grDb { 0.0f };
+
+    StillEngine engine;
+    std::atomic<float>* pSuppress = nullptr;
+    std::atomic<float>* pOutput   = nullptr;
+    std::atomic<float>* pDelta    = nullptr;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (StillProcessor)
 };

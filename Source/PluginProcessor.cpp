@@ -6,6 +6,9 @@ StillProcessor::StillProcessor()
           .withInput  ("Input",  juce::AudioChannelSet::stereo(), true)
           .withOutput ("Output", juce::AudioChannelSet::stereo(), true))
 {
+    pSuppress = apvts.getRawParameterValue ("suppress");
+    pOutput   = apvts.getRawParameterValue ("output");
+    pDelta    = apvts.getRawParameterValue ("delta");
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout StillProcessor::createLayout()
@@ -21,7 +24,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout StillProcessor::createLayout
     return layout;
 }
 
-void StillProcessor::prepareToPlay (double, int) {}
+void StillProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
+{
+    engine.prepare (sampleRate, samplesPerBlock, getTotalNumOutputChannels());
+}
 
 bool StillProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
 {
@@ -34,7 +40,17 @@ bool StillProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
 void StillProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
 {
     juce::ScopedNoDenormals noDenormals;
-    juce::ignoreUnused (buffer);   // pass-through until Task 6 wires the engine
+
+    engine.setSuppress (pSuppress->load (std::memory_order_relaxed) / 100.0f);
+    engine.setOutputDb (pOutput->load (std::memory_order_relaxed));
+    engine.setDeltaMode (pDelta->load (std::memory_order_relaxed) > 0.5f);
+
+    engine.process (buffer);
+
+    const auto m = engine.getMetrics();
+    inLevel.store      (m.inLevel,      std::memory_order_relaxed);
+    removedLevel.store (m.removedLevel, std::memory_order_relaxed);
+    grDb.store         (m.grDb,         std::memory_order_relaxed);
 }
 
 void StillProcessor::getStateInformation (juce::MemoryBlock& destData)
