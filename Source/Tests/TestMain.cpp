@@ -4,6 +4,7 @@
 #include <random>
 #include <juce_dsp/juce_dsp.h>
 #include "DSP/NoiseFloorTracker.h"
+#include "DSP/ExpanderGain.h"
 
 static int failures = 0;
 #define CHECK(cond, name) do { \
@@ -82,9 +83,44 @@ static void runNoiseFloorTrackerTests()
     }
 }
 
+static void runExpanderGainTests()
+{
+    const double sr = 48000.0;
+
+    auto settle = [&] (ExpanderGain& g, float levelDb, float thrDb, float maxAtt, int samples)
+    {
+        float out = 1.0f;
+        for (int i = 0; i < samples; ++i) out = g.processSample (levelDb, thrDb, maxAtt);
+        return 20.0f * std::log10 (out + 1.0e-9f);
+    };
+
+    { // unity at/above threshold
+        ExpanderGain g; g.prepare (sr); g.setRatio (2.0f);
+        CHECK (std::abs (settle (g, -20.0f, -40.0f, 20.0f, 48000)) < 0.1f,
+               "no attenuation above threshold");
+    }
+    { // 2:1 below threshold: 10 dB under → 10 dB attenuation
+        ExpanderGain g; g.prepare (sr); g.setRatio (2.0f);
+        const float db = settle (g, -50.0f, -40.0f, 20.0f, 48000);
+        CHECK (std::abs (db - (-10.0f)) < 0.5f, "2:1 expansion 10dB below threshold = -10dB");
+    }
+    { // hard cap
+        ExpanderGain g; g.prepare (sr); g.setRatio (3.0f);
+        const float db = settle (g, -90.0f, -40.0f, 20.0f, 48000);
+        CHECK (std::abs (db - (-20.0f)) < 0.5f, "attenuation capped at 20dB");
+    }
+    { // fast recovery: from full attenuation back to unity in < 15 ms
+        ExpanderGain g; g.prepare (sr); g.setRatio (2.0f);
+        settle (g, -90.0f, -40.0f, 20.0f, 48000);
+        const float db = settle (g, -10.0f, -40.0f, 20.0f, (int) (0.015 * sr));
+        CHECK (db > -1.0f, "gain recovers within 15ms of signal onset");
+    }
+}
+
 int main()
 {
     runNoiseFloorTrackerTests();
+    runExpanderGainTests();
     std::printf ("%d failure(s)\n", failures);
     return failures;
 }
