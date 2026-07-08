@@ -115,6 +115,12 @@ static void runExpanderGainTests()
         const float db = settle (g, -10.0f, -40.0f, 20.0f, (int) (0.015 * sr));
         CHECK (db > -1.0f, "gain recovers within 15ms of signal onset");
     }
+    { // slow close: after 25ms below threshold, attenuation must NOT be complete
+      // (τ=80ms → 25ms ≈ 0.31τ → gain has covered only ~27% of the way to target)
+        ExpanderGain g; g.prepare (sr); g.setRatio (2.0f);
+        const float db = settle (g, -90.0f, -40.0f, 20.0f, (int) (0.025 * sr));
+        CHECK (db > -8.0f && db < -1.5f, "closing is slow: partial attenuation at 25ms (~-5dB)");
+    }
 }
 
 int main()
