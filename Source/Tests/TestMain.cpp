@@ -2,11 +2,14 @@
 #include <cmath>
 #include <vector>
 #include <random>
+#include <string_view>
 #include <juce_dsp/juce_dsp.h>
 #include "DSP/NoiseFloorTracker.h"
 #include "DSP/ExpanderGain.h"
 #include "DSP/MultibandSplitter.h"
 #include "DSP/StillEngine.h"
+
+namespace battery { int run(); }
 
 static int failures = 0;
 #define CHECK(cond, name) do { \
@@ -242,8 +245,11 @@ static void runEngineTests()
     }
 }
 
-int main()
+int main (int argc, char** argv)
 {
+    if (argc > 1 && std::string_view (argv[1]) == "--render")
+        return battery::run();
+
     runNoiseFloorTrackerTests();
     runExpanderGainTests();
     runSplitterTests();
