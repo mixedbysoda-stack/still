@@ -31,6 +31,20 @@
     honest value appears, floorDb snaps to it. After that: fall fast (target
     below floor -> snap down), rise limited to +6 dB/s so speech onsets and
     rising noise can't yank the estimate upward.
+
+    Digital silence is "no information": transport stop, strip-silence gaps, and
+    bounce pre-roll all feed near-zero windows. Because the fall path is
+    unlimited, an admitted silent window would snap the floor to the -120 dB
+    epsilon instantly, and the +6 dB/s rise limit would then need ~13 s to climb
+    back after playback resumes -- suppression silently dead the whole time. So
+    any window (completed OR the half-window running-mean guard) whose MEAN power
+    is below kSilencePower (~-90 dBFS) is discarded: it is not pushed into the
+    ring and it is not allowed to pull the target down; the previous floor holds.
+    Window accumulators still reset normally. If the FIRST windows are silent the
+    tracker stays unprimed (floor holds its -80 dB init) until the first
+    non-silent window arrives, then snaps on prime. When noise resumes -- even
+    much quieter noise than before -- the unlimited fall path plus the min-of-10
+    ring bring the floor down promptly (a single quieter window wins the min).
 */
 struct NoiseFloorTracker
 {
@@ -65,45 +79,53 @@ struct NoiseFloorTracker
 
             if (subCount >= subWindowLen)
             {
-                ring[(size_t) ringIdx] = (float) (subSum / (double) subWindowLen);
-                ringIdx = (ringIdx + 1) % (int) ring.size();
-                ringFilled = true;
-                subSum = 0.0;
+                const float windowMean = (float) (subSum / (double) subWindowLen);
+                if (windowMean >= kSilencePower)    // silent windows carry no info: don't push
+                {
+                    ring[(size_t) ringIdx] = windowMean;
+                    ringIdx = (ringIdx + 1) % (int) ring.size();
+                    ringFilled = true;
+                }
+                subSum = 0.0;                        // accumulators reset regardless
                 subCount = 0;
             }
 
-            // Do we have at least one value we trust?
-            const bool runningAdmitted = (subCount >= halfWindow);
-            const bool haveHonest = ringFilled || runningAdmitted;
+            // Partial (running) window mean, and whether it carries information.
+            const float runningMean   = (subCount > 0) ? (float) (subSum / (double) subCount) : 0.0f;
+            const bool  runningUsable = (subCount >= halfWindow) && (runningMean >= kSilencePower);
 
-            float targetPow;
+            // Do we have at least one value we trust?
+            const bool haveHonest = ringFilled || runningUsable;
+
             if (haveHonest)
             {
-                targetPow = *std::min_element (ring.begin(), ring.end());
-                if (runningAdmitted && subCount > 0)
-                    targetPow = std::min (targetPow, (float) (subSum / (double) subCount));
-            }
-            else
-            {
-                // Priming: follow the running mean directly (may be noisy).
-                targetPow = (subCount > 0) ? (float) (subSum / (double) subCount) : 0.0f;
-            }
+                float targetPow = ringFilled ? *std::min_element (ring.begin(), ring.end())
+                                             : runningMean;
+                if (ringFilled && runningUsable)
+                    targetPow = std::min (targetPow, runningMean);
 
-            const float targetDb = 10.0f * std::log10 (targetPow + 1.0e-12f);
+                const float targetDb = 10.0f * std::log10 (targetPow + 1.0e-12f);
 
-            if (! primed)
-            {
-                floorDb = targetDb;                 // follow / snap directly
-                if (haveHonest) primed = true;      // first honest value: now locked
+                if (! primed)
+                {
+                    floorDb = targetDb;             // first honest value: snap and lock
+                    primed = true;
+                }
+                else if (targetDb < floorDb)
+                {
+                    floorDb = targetDb;             // fall fast
+                }
+                else
+                {
+                    floorDb = std::min (targetDb, floorDb + maxRisePerSample); // rise slow
+                }
             }
-            else if (targetDb < floorDb)
+            else if (! primed && runningMean >= kSilencePower)
             {
-                floorDb = targetDb;                 // fall fast
+                // Priming, pre-honest, non-silent: follow the running mean directly.
+                floorDb = 10.0f * std::log10 (runningMean + 1.0e-12f);
             }
-            else
-            {
-                floorDb = std::min (targetDb, floorDb + maxRisePerSample); // rise slow
-            }
+            // else: silent and/or still unprimed -> hold floorDb (init or last known good).
         }
         return floorDb;
     }
@@ -111,6 +133,7 @@ struct NoiseFloorTracker
     float getFloorDb() const { return floorDb; }
 
 private:
+    static constexpr float kSilencePower = 1.0e-9f;   // ~-90 dBFS mean power: treat as silence
     double sr = 48000.0;
     double subSum = 0.0;
     int subWindowLen = 7200, halfWindow = 3600, subCount = 0;

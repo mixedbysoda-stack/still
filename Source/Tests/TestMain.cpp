@@ -86,6 +86,21 @@ static void runNoiseFloorTrackerTests()
             est = t.processBlock (loud.data() + i, block);
         CHECK (est < -44.0f, "floor rises no faster than ~6dB/s");
     }
+
+    { // silence gap must not collapse the floor: suppression resumes fast after transport stop
+        NoiseFloorTracker t; t.prepare (sr);
+        auto noise = makeNoise ((int) (sr * 4), -45.0f);
+        for (size_t i = 0; i + block <= noise.size(); i += block)
+            t.processBlock (noise.data() + i, block);
+        std::vector<float> zeros ((size_t) sr, 0.0f);          // 1 s digital silence
+        for (size_t i = 0; i + block <= zeros.size(); i += block)
+            t.processBlock (zeros.data() + i, block);
+        auto noise2 = makeNoise ((int) (sr / 2), -45.0f, 21);  // 0.5 s resumed noise
+        float est = 0;
+        for (size_t i = 0; i + block <= noise2.size(); i += block)
+            est = t.processBlock (noise2.data() + i, block);
+        CHECK (est > -55.0f && est < -40.0f, "floor holds through 1s silence, valid within 0.5s of resume");
+    }
 }
 
 static void runExpanderGainTests()
