@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="1">
+    <title>Install Still by Carbonated Audio</title>
+    <welcome    file="welcome.html"/>
+    <license    file="license.html"/>
+    <conclusion file="conclusion.html"/>
+    <background          file="sidebar.png" alignment="bottomleft" scaling="proportional"/>
+    <background-darkAqua file="sidebar.png" alignment="bottomleft" scaling="proportional"/>
+    <options customize="never" require-scripts="false"/>
+    <pkg-ref id="com.carbonatedaudio.still.vst3"/>
+    <pkg-ref id="com.carbonatedaudio.still.au"/>
+    <pkg-ref id="com.carbonatedaudio.still.aax"/>
+    <choices-outline>
+        <line choice="default">
+            <line choice="com.carbonatedaudio.still.vst3"/>
+            <line choice="com.carbonatedaudio.still.au"/>
+            <line choice="com.carbonatedaudio.still.aax"/>
+        </line>
+    </choices-outline>
+    <choice id="default"/>
+    <choice id="com.carbonatedaudio.still.vst3" visible="false"><pkg-ref id="com.carbonatedaudio.still.vst3"/></choice>
+    <choice id="com.carbonatedaudio.still.au"   visible="false"><pkg-ref id="com.carbonatedaudio.still.au"/></choice>
+    <choice id="com.carbonatedaudio.still.aax"  visible="false"><pkg-ref id="com.carbonatedaudio.still.aax"/></choice>
+    <pkg-ref id="com.carbonatedaudio.still.vst3" version="1.0.0" onConclusion="none">Still-VST3.pkg</pkg-ref>
+    <pkg-ref id="com.carbonatedaudio.still.au"   version="1.0.0" onConclusion="none">Still-AU.pkg</pkg-ref>
+    <pkg-ref id="com.carbonatedaudio.still.aax"  version="1.0.0" onConclusion="none">Still-AAX.pkg</pkg-ref>
+</installer-gui-script>
