@@ -1,11 +1,16 @@
 # Still v1.0.0 — Release Checklist (human-gated steps)
 
 Built + validated by agent: VST3/AU/AAX Release artefacts, pluginval 8 + auval clean,
-listening battery approved, unsigned PKG in dist/.
+listening battery rendered (verdict = item 0), unsigned PKG in dist/.
 
 Remaining steps require Stan (signing is human-gated per autonomy policy):
 
 0. [ ] Stan's formal listening verdict on test-audio/ battery (proceeded on "keep going" 2026-07-08; re-confirm before public launch).
+0.5 [ ] DAW smoke tests (Logic + Reaper): load VST3+AU, verify suppression on a noisy vocal,
+        **transport stop/start → suppression must resume immediately** (regression for the
+        silence-collapse fix), dial/output/delta automation, quit/relaunch state round-trip,
+        dial drag feel + double-click resets + delta waveform flip (Task-7 deferred GUI checks),
+        CPU glance vs De-Sipper (spec §4 target, one instance each).
 1. [ ] AAX PACE wrap (Shipping Playbook order — per Alex Gallo 2026-05-21):
        codesign --force --deep the UNWRAPPED Still.aaxplugin FIRST,
        then PACE/musedrm wrap, then re-sign, then notarize.
