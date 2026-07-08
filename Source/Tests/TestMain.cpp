@@ -10,7 +10,7 @@ static int failures = 0;
     if (cond) std::printf("PASS  %s\n", name); \
     else { std::printf("FAIL  %s\n", name); ++failures; } } while (0)
 
-static float rmsDb (const std::vector<float>& v)
+[[maybe_unused]] static float rmsDb (const std::vector<float>& v)
 {
     double acc = 0; for (float s : v) acc += (double) s * s;
     return (float) (10.0 * std::log10 (acc / (double) v.size() + 1e-12));

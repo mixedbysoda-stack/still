@@ -7,31 +7,29 @@
 /*
     Continuous minimum-statistics noise-floor estimator (per band, mono).
 
-    Power envelope (one-pole, ~1.5 ms) → minimum over each 150 ms sub-window →
+    Power envelope (one-pole, ~50 ms) → minimum over each 150 ms sub-window →
     floor = min of the last 10 sub-window minima (1.5 s memory), rise-limited
     to +6 dB/s so speech onsets can't yank the estimate upward. This is the
     "no learn step" adaptivity: pauses between words constantly re-expose the
     true noise floor.
 
-    Tuning note: the envelope time constant started at the brief's ~50 ms
-    but that made `env` (initialized to 0) take ~150-200 ms to ramp up to the
-    true noise power on the very first sub-window. That artificially low
-    subMin got latched into the ring for its full 1.5 s dwell, and the
-    +6 dB/s rise-rate limit couldn't recover it within the convergence test's
-    4 s window (est landed ~-56 dB instead of ~-40 dB). Shortening the
-    envelope to ~1.5 ms lets it settle in a small fraction of the 150 ms
-    sub-window, removing the startup bias, while still smoothing enough
-    per-sample noise fluctuation to avoid a *different* low-bias failure mode
-    (statistical minima from an unsmoothed instantaneous-power signal). Only
-    this constant changed; the 150 ms sub-window and 10-slot/1.5 s ring from
-    the interface spec are untouched.
+    Startup seeding: `env` used to be zero-initialized, so with a 50 ms time
+    constant it took ~150-200 ms to ramp up to the true noise power. That
+    ramp-up consumed the *entire first* 150 ms sub-window, latching an
+    artificially low `subMin` into ring[0] for its full 1.5 s dwell and
+    dominating the floor estimate long after the envelope itself had settled
+    (the un-rate-limited `!primed` startup path then fed that biased value
+    straight into `floorDb`). Fixed at the source: `env` is seeded from the
+    mean power of the very first incoming block (not zero, not a single noisy
+    sample) before the per-sample one-pole filter runs, so the envelope
+    starts near the true level instead of climbing from silence.
 */
 struct NoiseFloorTracker
 {
     void prepare (double sampleRate)
     {
         sr = sampleRate;
-        envCoeff = (float) std::exp (-1.0 / (0.0015 * sr));          // ~1.5 ms (see tuning note above)
+        envCoeff = (float) std::exp (-1.0 / (0.050 * sr));           // 50 ms
         subWindowLen = (int) (0.150 * sr);                           // 150 ms
         maxRisePerSample = 6.0f / (float) sr;                        // +6 dB/s
         reset();
@@ -40,6 +38,7 @@ struct NoiseFloorTracker
     void reset()
     {
         env = 0.0f;
+        envSeeded = false;
         subMin = 1.0e6f;
         subCount = 0;
         ring.fill (1.0e6f);
@@ -51,6 +50,18 @@ struct NoiseFloorTracker
     // Feed one block of band samples; returns current floor estimate (dBFS power).
     float processBlock (const float* x, int n)
     {
+        // Seed the envelope from this (the first) block's mean power instead
+        // of ramping up from zero, so the very first sub-window isn't biased
+        // low by the filter's own startup transient.
+        if (! envSeeded && n > 0)
+        {
+            double acc = 0.0;
+            for (int i = 0; i < n; ++i)
+                acc += (double) x[i] * x[i];
+            env = (float) (acc / (double) n);
+            envSeeded = true;
+        }
+
         for (int i = 0; i < n; ++i)
         {
             const float p = x[i] * x[i];
@@ -85,6 +96,7 @@ private:
 
     double sr = 48000.0;
     float envCoeff = 0.0f, env = 0.0f;
+    bool envSeeded = false;
     int subWindowLen = 7200, subCount = 0;
     float subMin = 1.0e6f;
     std::array<float, 10> ring {};
