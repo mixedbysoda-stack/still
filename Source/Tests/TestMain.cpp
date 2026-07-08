@@ -6,6 +6,7 @@
 #include "DSP/NoiseFloorTracker.h"
 #include "DSP/ExpanderGain.h"
 #include "DSP/MultibandSplitter.h"
+#include "DSP/StillEngine.h"
 
 static int failures = 0;
 #define CHECK(cond, name) do { \
@@ -166,11 +167,87 @@ static void runSplitterTests()
     }
 }
 
+static void runEngineTests()
+{
+    const double sr = 48000.0;
+    const int block = 512;
+
+    auto runEngine = [&] (StillEngine& e, const std::vector<float>& in)
+    {
+        std::vector<float> out;
+        out.reserve (in.size());
+        juce::AudioBuffer<float> buf (1, block);
+        for (size_t i = 0; i + (size_t) block <= in.size(); i += (size_t) block)
+        {
+            std::copy (in.begin() + (long) i, in.begin() + (long) i + block, buf.getWritePointer (0));
+            e.process (buf);
+            out.insert (out.end(), buf.getReadPointer (0), buf.getReadPointer (0) + block);
+        }
+        return out;
+    };
+
+    const int n = (int) sr * 6;
+    auto noise = makeNoise (n, -45.0f);
+    auto voice = makeBursts (n, sr, -12.0f);
+    std::vector<float> mix ((size_t) n);
+    for (int i = 0; i < n; ++i) mix[(size_t) i] = noise[(size_t) i] + voice[(size_t) i];
+
+    { // stationary noise alone: strong reduction at full suppress, capped at 20 dB
+        StillEngine e; e.prepare (sr, block, 1); e.setSuppress (1.0f);
+        auto out = runEngine (e, noise);
+        std::vector<float> tail (out.begin() + (int) (sr * 3), out.end());
+        std::vector<float> ref  (noise.begin() + (int) (sr * 3), noise.end());
+        const float reduction = rmsDb (ref) - rmsDb (tail);
+        CHECK (reduction > 12.0f, "full suppress removes >12dB of stationary noise");
+        CHECK (reduction < 21.0f, "reduction respects the 20dB cap");
+    }
+
+    { // voice survives: burst peaks keep their level while inter-burst noise drops
+        StillEngine e; e.prepare (sr, block, 1); e.setSuppress (0.7f);
+        auto out = runEngine (e, mix);
+        // measure one burst window (on: 4.0-4.2s) and one gap window (off: 4.25-4.45s)
+        auto seg = [&] (const std::vector<float>& v, double t0, double t1)
+        { return std::vector<float> (v.begin() + (int) (t0 * sr), v.begin() + (int) (t1 * sr)); };
+        const float burstDelta = rmsDb (seg (mix, 4.0, 4.2))  - rmsDb (seg (out, 4.0, 4.2));
+        const float gapDelta   = rmsDb (seg (mix, 4.25, 4.45)) - rmsDb (seg (out, 4.25, 4.45));
+        CHECK (burstDelta < 2.0f, "voice bursts attenuated <2dB");
+        CHECK (gapDelta > 6.0f,   "noise between words attenuated >6dB");
+    }
+
+    { // delta null: wet + delta == unity reference, exactly (same gain trajectory both runs)
+        StillEngine eWet;   eWet.prepare (sr, block, 1);   eWet.setSuppress (0.8f);
+        StillEngine eDelta; eDelta.prepare (sr, block, 1); eDelta.setSuppress (0.8f); eDelta.setDeltaMode (true);
+        StillEngine eRef;   eRef.prepare (sr, block, 1);   eRef.setSuppress (0.0f);
+        auto wet = runEngine (eWet, mix);
+        auto del = runEngine (eDelta, mix);
+        auto ref = runEngine (eRef, mix);
+        float maxErr = 0;
+        for (size_t i = 0; i < wet.size(); ++i)
+            maxErr = std::max (maxErr, std::abs (wet[i] + del[i] - ref[i]));
+        CHECK (maxErr < 1.0e-3f, "wet + delta reconstructs unity reference");
+    }
+
+    { // output trim: +6dB raises RMS by 6dB
+        StillEngine a; a.prepare (sr, block, 1); a.setSuppress (0.5f);
+        StillEngine b; b.prepare (sr, block, 1); b.setSuppress (0.5f); b.setOutputDb (6.0f);
+        auto oa = runEngine (a, mix); auto ob = runEngine (b, mix);
+        CHECK (std::abs ((rmsDb (ob) - rmsDb (oa)) - 6.0f) < 0.2f, "output trim applies +6dB");
+    }
+
+    { // metrics move
+        StillEngine e; e.prepare (sr, block, 1); e.setSuppress (0.9f);
+        runEngine (e, noise);
+        const auto m = e.getMetrics();
+        CHECK (m.grDb > 3.0f && m.removedLevel > 0.0f, "metrics report active reduction");
+    }
+}
+
 int main()
 {
     runNoiseFloorTrackerTests();
     runExpanderGainTests();
     runSplitterTests();
+    runEngineTests();
     std::printf ("%d failure(s)\n", failures);
     return failures;
 }
