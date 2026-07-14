@@ -133,3 +133,14 @@ if(MSVC)
 else()
     target_compile_options(Still PRIVATE -Wall -Wextra -Wpedantic)
 endif()
+
+if(BUILD_TESTS)
+    juce_add_console_app(still_hostcheck PRODUCT_NAME "still_hostcheck")
+    target_sources(still_hostcheck PRIVATE Source/Tests/HostCheck.cpp)
+    target_compile_definitions(still_hostcheck PUBLIC
+        JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0 JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_AU=1)
+    target_include_directories(still_hostcheck PRIVATE Source)
+    target_link_libraries(still_hostcheck PRIVATE
+        juce::juce_audio_processors juce::juce_audio_formats juce::juce_audio_utils
+        juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
+endif()
