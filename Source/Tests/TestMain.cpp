@@ -278,6 +278,137 @@ static void runEngineTests()
     }
 }
 
+// ---------------------------------------------------------------------------
+// Field regressions from v1.0.0 (2026-07-14): continuous program material must
+// not be ducked (tracker signal-presence gate + threshold ceiling), stereo
+// buffers must be fully processed regardless of prepare-time channel count.
+static void runFieldRegressionTests()
+{
+    const double sr = 48000.0;
+    const int block = 512;
+
+    // Continuous "music": multi-partial tones + hiss bed, no gaps — the exact
+    // shape of the field failure ("put it on a track, it ducks all the audio").
+    auto makeMusic = [&] (int n, float noiseDb) {
+        std::mt19937 rng (3); std::uniform_real_distribution<float> d (-1.f, 1.f);
+        const float ng = std::pow (10.0f, noiseDb / 20.0f) * 1.732f;
+        std::vector<float> v ((size_t) n);
+        for (int i = 0; i < n; ++i)
+        {
+            const double t = i / sr;
+            double s = 0.25 * std::sin (2*M_PI*110*t) + 0.18 * std::sin (2*M_PI*220*t*1.003)
+                     + 0.12 * std::sin (2*M_PI*880*t) + 0.10 * std::sin (2*M_PI*3300*t)
+                     + 0.06 * std::sin (2*M_PI*7000*t);
+            s *= (0.8 + 0.2 * std::sin (2*M_PI*2.0*t));
+            v[(size_t) i] = (float) (s * 0.35) + ng * d (rng);
+        }
+        return v;
+    };
+
+    { // continuous music at default knob: steady-state duck must stay tiny
+        StillEngine e; e.prepare (sr, block, 1); e.setSuppress (0.55f);
+        auto music = makeMusic ((int) (sr * 10), -200.0f);   // clean program, no noise bed
+        juce::AudioBuffer<float> buf (1, block);
+        double inAcc = 0, outAcc = 0; int counted = 0;
+        for (size_t i = 0; i + (size_t) block <= music.size(); i += (size_t) block)
+        {
+            std::copy (music.begin() + (long) i, music.begin() + (long) i + block, buf.getWritePointer (0));
+            double ri = 0; for (int k = 0; k < block; ++k) ri += (double) buf.getSample (0, k) * buf.getSample (0, k);
+            e.process (buf);
+            double ro = 0; for (int k = 0; k < block; ++k) ro += (double) buf.getSample (0, k) * buf.getSample (0, k);
+            if (i > (size_t) (2 * sr)) { inAcc += ri; outAcc += ro; ++counted; }   // skip 2s warmup
+        }
+        const float duckDb = (float) (10.0 * std::log10 (inAcc / std::max (1.0e-12, outAcc)));
+        CHECK (duckDb < 1.5f, "continuous music: steady-state duck < 1.5dB at default knob");
+    }
+
+    { // ...and at FULL suppress the program must still survive (the field report was 100%-kill)
+        StillEngine e; e.prepare (sr, block, 1); e.setSuppress (1.0f);
+        auto music = makeMusic ((int) (sr * 10), -200.0f);
+        juce::AudioBuffer<float> buf (1, block);
+        double inAcc = 0, outAcc = 0;
+        for (size_t i = 0; i + (size_t) block <= music.size(); i += (size_t) block)
+        {
+            std::copy (music.begin() + (long) i, music.begin() + (long) i + block, buf.getWritePointer (0));
+            double ri = 0; for (int k = 0; k < block; ++k) ri += (double) buf.getSample (0, k) * buf.getSample (0, k);
+            e.process (buf);
+            double ro = 0; for (int k = 0; k < block; ++k) ro += (double) buf.getSample (0, k) * buf.getSample (0, k);
+            if (i > (size_t) (2 * sr)) { inAcc += ri; outAcc += ro; }
+        }
+        const float duckDb = (float) (10.0 * std::log10 (inAcc / std::max (1.0e-12, outAcc)));
+        CHECK (duckDb < 3.0f, "continuous music at 100% suppress: duck < 3dB (was ~20dB in v1.0.0)");
+    }
+
+    { // noise-only input must STILL be suppressed hard (fix must not lobotomize the product)
+        StillEngine e; e.prepare (sr, block, 1); e.setSuppress (1.0f);
+        auto noise = makeNoise ((int) (sr * 6), -50.0f);
+        juce::AudioBuffer<float> buf (1, block);
+        double inAcc = 0, outAcc = 0;
+        for (size_t i = 0; i + (size_t) block <= noise.size(); i += (size_t) block)
+        {
+            std::copy (noise.begin() + (long) i, noise.begin() + (long) i + block, buf.getWritePointer (0));
+            double ri = 0; for (int k = 0; k < block; ++k) ri += (double) buf.getSample (0, k) * buf.getSample (0, k);
+            e.process (buf);
+            double ro = 0; for (int k = 0; k < block; ++k) ro += (double) buf.getSample (0, k) * buf.getSample (0, k);
+            if (i > (size_t) (3 * sr)) { inAcc += ri; outAcc += ro; }
+        }
+        const float supDb = (float) (10.0 * std::log10 (inAcc / std::max (1.0e-12, outAcc)));
+        CHECK (supDb > 10.0f, "stationary -50dB noise still suppressed >10dB after gate fix");
+    }
+
+    { // rising noise: floor recovers after the 4s gate timeout instead of freezing forever
+        NoiseFloorTracker t; t.prepare (sr);
+        auto quiet = makeNoise ((int) (sr * 4), -60.0f, 11);
+        auto loud  = makeNoise ((int) (sr * 9), -40.0f, 12);
+        for (size_t i = 0; i + 256 <= quiet.size(); i += 256) t.processBlock (quiet.data() + i, 256);
+        const float before = t.getFloorDb();
+        for (size_t i = 0; i + 256 <= loud.size(); i += 256) t.processBlock (loud.data() + i, 256);
+        const float after = t.getFloorDb();
+        CHECK (before < -52.0f && after > -46.0f, "noise jump -60->-40: floor recovers via gate timeout");
+    }
+
+    { // threshold ceiling: even a maximally contaminated tracker cannot duck loud program
+        StillEngine e; e.prepare (sr, block, 1); e.setSuppress (1.0f);
+        // adversarial: feed -30dB noise (which the tracker will happily call floor,
+        // ceiling caps threshold at -35) then check -18dB program passes untouched
+        auto loudNoise = makeNoise ((int) (sr * 6), -30.0f, 21);
+        juce::AudioBuffer<float> buf (1, block);
+        for (size_t i = 0; i + (size_t) block <= loudNoise.size(); i += (size_t) block)
+        { std::copy (loudNoise.begin() + (long) i, loudNoise.begin() + (long) i + block, buf.getWritePointer (0)); e.process (buf); }
+        auto tone = makeMusic ((int) (sr * 3), -200.0f);
+        double inAcc = 0, outAcc = 0;
+        for (size_t i = 0; i + (size_t) block <= tone.size(); i += (size_t) block)
+        {
+            std::copy (tone.begin() + (long) i, tone.begin() + (long) i + block, buf.getWritePointer (0));
+            double ri = 0; for (int k = 0; k < block; ++k) ri += (double) buf.getSample (0, k) * buf.getSample (0, k);
+            e.process (buf);
+            double ro = 0; for (int k = 0; k < block; ++k) ro += (double) buf.getSample (0, k) * buf.getSample (0, k);
+            if (i > (size_t) sr) { inAcc += ri; outAcc += ro; }
+        }
+        const float duckDb = (float) (10.0 * std::log10 (inAcc / std::max (1.0e-12, outAcc)));
+        CHECK (duckDb < 2.0f, "threshold ceiling: loud program safe even after adversarial tracker priming");
+    }
+
+    { // stereo: prepared mono but handed stereo buffers -> BOTH channels processed and alive
+        StillEngine e; e.prepare (sr, block, 1);            // hostile prepare
+        e.setSuppress (0.0f);
+        juce::AudioBuffer<float> buf (2, block);
+        double phL = 0, phR = 0; float outL = 0, outR = 0;
+        for (int blk = 0; blk < 60; ++blk)
+        {
+            for (int i = 0; i < block; ++i)
+            {
+                buf.setSample (0, i, 0.5f * (float) std::sin (phL)); phL += 2.0 * M_PI * 440.0 / sr;
+                buf.setSample (1, i, 0.5f * (float) std::sin (phR)); phR += 2.0 * M_PI * 554.0 / sr;
+            }
+            e.process (buf);
+            if (blk > 10) { outL = std::max (outL, buf.getMagnitude (0, 0, block));
+                            outR = std::max (outR, buf.getMagnitude (1, 0, block)); }
+        }
+        CHECK (outL > 0.4f && outR > 0.4f, "mono-prepared engine processes BOTH stereo channels");
+    }
+}
+
 int main (int argc, char** argv)
 {
     if (argc > 1 && std::string_view (argv[1]) == "--render")
@@ -287,6 +418,7 @@ int main (int argc, char** argv)
     runExpanderGainTests();
     runSplitterTests();
     runEngineTests();
+    runFieldRegressionTests();
     std::printf ("%d failure(s)\n", failures);
     return failures;
 }

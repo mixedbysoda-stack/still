@@ -68,6 +68,8 @@ struct NoiseFloorTracker
         subWindowLen = (int) (0.150 * sr);                           // 150 ms
         halfWindow   = subWindowLen / 2;                             // 75 ms guard
         maxRisePerSample = 6.0f / (float) sr;                        // +6 dB/s
+        gateEnvCoeff = (float) std::exp (-1.0 / (0.010 * sr));       // 10 ms presence env
+        gateTimeoutSamples = (int) (4.0 * sr);                       // 4 s forced re-admit
         reset();
     }
 
@@ -82,6 +84,8 @@ struct NoiseFloorTracker
         ringFilled = false;
         floorDb = -80.0f;
         primed = false;
+        gateEnv = 0.0f;
+        gatedRun = 0;
     }
 
     // Feed one block of band samples; returns current floor estimate (dBFS power).
@@ -90,8 +94,51 @@ struct NoiseFloorTracker
     {
         for (int i = 0; i < n; ++i)
         {
+            /*  Signal-presence gate (the continuous-program fix): min-statistics
+                assumes pauses re-expose the noise floor. Music has none — every
+                window is program, the min-of-ring rides up onto the signal, and
+                the expander then ducks the whole track. So once primed, samples
+                whose 10 ms power envelope sits clearly above the current floor
+                (> +kGateDb) are PROGRAM, not noise: they are excluded from the
+                window statistics entirely (the floor holds). Genuinely rising
+                noise still gets in two ways: (a) noise within kGateDb of the
+                floor feeds normally and the +6 dB/s rise path follows it;
+                (b) if the gate has been closed continuously for
+                gateTimeoutSamples (~4 s, i.e. "the noise itself jumped"), we
+                re-admit samples — the min-of-ring and the rise limit still
+                bound how fast the estimate can climb. */
+            const float xin = x[i];
+            const float p0  = xin * xin;
+            gateEnv = p0 + gateEnvCoeff * (gateEnv - p0);
+
+            if (primed)
+            {
+                const float gateDb = 10.0f * std::log10 (gateEnv + 1.0e-12f);
+                if (gateDb > floorDb + kGateDb)
+                {
+                    if (gatedRun < gateTimeoutSamples)
+                    {
+                        ++gatedRun;
+                        // Program sample: contribute nothing to the statistics.
+                        // Chunk/window accumulators simply pause (they count
+                        // admitted samples, not wall-clock time).
+                        continue;
+                    }
+                    // Timed out: the "signal" has been continuously above the
+                    // floor for 4 s — treat it as noise that jumped and admit
+                    // samples (gatedRun holds at the timeout so admission is
+                    // continuous). The rise limit + min-of-ring still bound the
+                    // climb, and the moment the envelope falls back within
+                    // kGateDb of the floor the gate re-arms below.
+                }
+                else
+                {
+                    gatedRun = 0;   // envelope near floor again: re-arm the gate
+                }
+            }
+
             // Accumulate into a 256-sample mini-chunk first (works for n == 1 calls).
-            chunkSum += (double) x[i] * (double) x[i];
+            chunkSum += (double) xin * (double) xin;
             ++chunkCount;
 
             if (chunkCount >= kChunkLen)
@@ -170,6 +217,7 @@ struct NoiseFloorTracker
 private:
     static constexpr float kSilencePower = 1.0e-9f;   // ~-90 dBFS mean power: treat as silence
     static constexpr int   kChunkLen = 256;           // silence-boundary detection granularity
+    static constexpr float kGateDb = 15.0f;           // envelope this far above floor = program, not noise
     double sr = 48000.0;
     double subSum = 0.0, chunkSum = 0.0;
     int subWindowLen = 7200, halfWindow = 3600, subCount = 0, chunkCount = 0;
@@ -178,4 +226,6 @@ private:
     bool ringFilled = false;
     float floorDb = -80.0f, maxRisePerSample = 0.000125f;
     bool primed = false;
+    float gateEnv = 0.0f, gateEnvCoeff = 0.0f;         // 10 ms presence envelope
+    int gatedRun = 0, gateTimeoutSamples = 192000;     // continuous-gate counter / 4 s re-admit
 };

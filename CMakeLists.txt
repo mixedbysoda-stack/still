@@ -4,7 +4,7 @@ cmake_minimum_required(VERSION 3.22)
 set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS version")
 set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "Universal binary")
 
-project(Still VERSION 1.0.0)
+project(Still VERSION 1.0.1)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -115,6 +115,16 @@ if(BUILD_TESTS)
     target_include_directories(still_tests PRIVATE Source)
     target_link_libraries(still_tests PRIVATE
         juce::juce_dsp juce::juce_audio_basics juce::juce_audio_formats
+        juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
+endif()
+
+if(BUILD_TESTS)
+    juce_add_console_app(still_repro PRODUCT_NAME "still_repro")
+    target_sources(still_repro PRIVATE Source/Tests/ReproBugs.cpp)
+    target_compile_definitions(still_repro PUBLIC JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0)
+    target_include_directories(still_repro PRIVATE Source)
+    target_link_libraries(still_repro PRIVATE
+        juce::juce_dsp juce::juce_audio_basics
         juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
 endif()
 

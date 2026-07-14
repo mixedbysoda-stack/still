@@ -16,11 +16,17 @@ class StillEngine
 {
 public:
     static constexpr int kBands = MultibandSplitter::kNumBands;
+    static constexpr float kThresholdCeilingDb = -35.0f;   // expander may never bite above this band level
 
     void prepare (double sampleRate, int /*maxBlockSize*/, int numChannels)
     {
         channels = juce::jlimit (1, 2, numChannels);
-        for (int c = 0; c < channels; ++c) splitters[(size_t) c].prepare (sampleRate);
+        // Defensive: ALWAYS prepare both channel splitters, whatever the host
+        // claimed at prepare time. If a wrapper path ever hands us more buffer
+        // channels than it prepared us for (mono prepare → stereo buffers),
+        // process() clamps to the buffer's real channel count and both filters
+        // are in a valid prepared state — no unprocessed or dead side.
+        for (auto& s : splitters) s.prepare (sampleRate);
         static constexpr float ratios[kBands] = { 2.0f, 2.0f, 1.8f, 1.6f, 1.5f, 1.5f, 1.8f, 2.0f };
         for (int b = 0; b < kBands; ++b)
         {
@@ -55,7 +61,8 @@ public:
     void process (juce::AudioBuffer<float>& buffer)
     {
         const int numSamples = buffer.getNumSamples();
-        const int numCh = juce::jmin (channels, buffer.getNumChannels());
+        // Trust the buffer, not the prepare-time channel claim (see prepare()).
+        const int numCh = juce::jmin (2, buffer.getNumChannels());
         const float thrOff = thresholdOffsetDb.load (std::memory_order_relaxed);
         const float maxAtt = maxAttenDb.load (std::memory_order_relaxed);
         const float outG   = outputGain.load (std::memory_order_relaxed);
@@ -83,7 +90,16 @@ public:
 
                 // adaptive floor → threshold (tracker fed one sample at a time)
                 const float floorDb = trackers[(size_t) b].processBlock (&mono, 1);
-                const float g = expanders[(size_t) b].processSample (levelDb, floorDb + thrOff, maxAtt);
+                /*  Threshold ceiling: a noise floor worth suppressing lives well
+                    below -35 dBFS band power. If (floor + offset) ever lands
+                    above the ceiling — tracker contaminated by program, absurd
+                    input, whatever — clamp it. Consequence: content louder than
+                    -35 dB in a band can NEVER be attenuated, which makes the
+                    "plugin ducks the whole mix" failure mode structurally
+                    impossible, at worst costing some aggression on very loud
+                    noise beds. */
+                const float thresholdDb = juce::jmin (floorDb + thrOff, kThresholdCeilingDb);
+                const float g = expanders[(size_t) b].processSample (levelDb, thresholdDb, maxAtt);
 
                 grDbSample += -20.0f * std::log10 (g + 1.0e-9f);
 
