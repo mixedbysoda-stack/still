@@ -1,0 +1,205 @@
+name: Build Windows
+
+# Still is free and keyless: there is no demo build and no licence gate, so this
+# produces exactly one artifact - a single Inno Setup installer carrying the VST3
+# and the standalone app.
+#
+# Two things this workflow deliberately does NOT rely on:
+#   1. The JUCE copy committed in this repo. `.gitignore` had `build*/` unanchored
+#      and macOS git is case-insensitive, so JUCE/extras/Build/ was never committed
+#      and a fresh clone cannot configure. We clone JUCE ourselves, pinned.
+#   2. Any manual NuGet state. JUCE's FindWebView2.cmake only *searches* for the
+#      Microsoft.Web.WebView2 package, it never fetches it, so we install it here
+#      and hand CMake the location.
+
+on:
+  push:
+    branches: [main, windows-ci]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Existing release to attach the installer to (e.g. v1.0.1). Empty = build only."
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+env:
+  # Must match the JUCE the macOS build ships against.
+  JUCE_TAG: "8.0.12"
+  # The version JUCE 8.0.12's own FindWebView2.cmake tells you to install.
+  WEBVIEW2_VERSION: "1.0.3485.44"
+
+jobs:
+  build-windows:
+    runs-on: windows-2022
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Read version from CMakeLists.txt
+        id: version
+        shell: bash
+        run: |
+          VERSION=$(sed -n 's/^project(Still VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+          if [ -z "$VERSION" ]; then
+            echo "::error::Could not parse the project version out of CMakeLists.txt"
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Still version: $VERSION"
+
+      - name: Fetch JUCE ${{ env.JUCE_TAG }}
+        shell: bash
+        run: |
+          rm -rf JUCE
+          git clone --depth 1 --branch "$JUCE_TAG" https://github.com/juce-framework/JUCE.git JUCE
+          test -f JUCE/extras/Build/CMake/FindWebView2.cmake
+
+      - name: Install WebView2 SDK
+        shell: pwsh
+        run: |
+          nuget install Microsoft.Web.WebView2 `
+            -Version $env:WEBVIEW2_VERSION `
+            -OutputDirectory "$env:GITHUB_WORKSPACE\packages" `
+            -NonInteractive
+          # FindWebView2.cmake globs for *Microsoft.Web.WebView2* then looks for
+          # build/native/include/WebView2.h under it. Fail loudly here rather than
+          # 200 lines into a link error.
+          $header = Get-ChildItem "$env:GITHUB_WORKSPACE\packages" -Recurse -Filter WebView2.h -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $header) { throw "WebView2.h not found after nuget install" }
+          $lib = Get-ChildItem "$env:GITHUB_WORKSPACE\packages" -Recurse -Filter WebView2LoaderStatic.lib -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $lib) { throw "WebView2LoaderStatic.lib not found after nuget install" }
+          Write-Host "WebView2 header: $($header.FullName)"
+          Write-Host "WebView2 static loader: $($lib.FullName)"
+
+      - name: Configure
+        shell: pwsh
+        run: |
+          cmake -B build -G "Visual Studio 17 2022" -A x64 `
+            -DCOPY_AFTER_BUILD=OFF `
+            -DBUILD_TESTS=ON `
+            -DJUCE_WEBVIEW2_PACKAGE_LOCATION="$env:GITHUB_WORKSPACE\packages"
+
+      - name: Assert WebView2 was actually found
+        shell: pwsh
+        run: |
+          # find_package(WebView2 REQUIRED) warns rather than hard-failing in some
+          # paths. If the cache has no resolved library, stop now - a plugin that
+          # builds without WebView2 has no UI on Windows.
+          $cache = Get-Content build\CMakeCache.txt -Raw
+          if ($cache -notmatch 'WebView2LoaderStatic\.lib') {
+            throw "WebView2 was not resolved during configure - the UI would not render on Windows"
+          }
+
+      - name: Build
+        shell: pwsh
+        run: cmake --build build --config Release --parallel
+
+      # Release gate on the Windows binary itself (ops runbook + design spec 7):
+      # DSP unit tests, a real host loading the built VST3 (stereo/mono pass-
+      # through + suppression), and pluginval at the strictness v1.0.0 passed on Mac.
+      - name: DSP unit tests
+        shell: pwsh
+        run: |
+          & "build\still_tests_artefacts\Release\still_tests.exe"
+          if ($LASTEXITCODE -ne 0) { throw "still_tests failed ($LASTEXITCODE failures)" }
+
+      - name: Host check (loads the built VST3)
+        shell: pwsh
+        run: |
+          & "build\still_hostcheck_artefacts\Release\still_hostcheck.exe" "$env:GITHUB_WORKSPACE\build\Still_artefacts\Release\VST3\Still.vst3"
+          if ($LASTEXITCODE -ne 0) { throw "still_hostcheck failed" }
+
+      - name: pluginval (strictness 8)
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Windows.zip" -OutFile pluginval.zip
+          Expand-Archive pluginval.zip -DestinationPath pluginval -Force
+          $pv = Get-ChildItem pluginval -Recurse -Filter pluginval.exe | Select-Object -First 1
+          # pluginval is a GUI-subsystem exe: "&" does not wait for it, so wait explicitly.
+          $p = Start-Process -FilePath $pv.FullName -NoNewWindow -Wait -PassThru -ArgumentList @("--strictness-level","8","--verbose","--output-dir","$env:GITHUB_WORKSPACE\pluginval-logs","--validate","$env:GITHUB_WORKSPACE\build\Still_artefacts\Release\VST3\Still.vst3")
+          if ($p.ExitCode -ne 0) { throw "pluginval failed with exit code $($p.ExitCode)" }
+
+      - name: Upload pluginval logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pluginval-logs
+          path: pluginval-logs/
+          if-no-files-found: ignore
+
+      - name: Collect artifacts
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist\Windows\VST3 | Out-Null
+          New-Item -ItemType Directory -Force -Path dist\Windows\Standalone | Out-Null
+          Copy-Item -Recurse -Force "build\Still_artefacts\Release\VST3\Still.vst3" dist\Windows\VST3\
+          Copy-Item -Force "build\Still_artefacts\Release\Standalone\Still.exe" dist\Windows\Standalone\
+          Get-ChildItem -Recurse dist\Windows | Select-Object FullName, Length
+
+      - name: Stamp installer version
+        shell: pwsh
+        run: |
+          $v = "${{ steps.version.outputs.version }}"
+          $iss = "installer\windows\still.iss"
+          (Get-Content $iss) `
+            -replace '^AppVersion=.*', "AppVersion=$v" `
+            -replace '^AppVerName=.*', "AppVerName=Still v$v" |
+            Set-Content $iss
+          Select-String -Path $iss -Pattern '^App(Version|VerName)='
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          if (-not (Test-Path $iscc)) { throw "Inno Setup compiler not found at $iscc" }
+          & $iscc installer\windows\still.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+          Get-ChildItem dist\Windows\Installer
+          Get-FileHash -Algorithm SHA256 dist\Windows\Installer\Still-Windows-Installer.exe | Format-List
+
+      # The asset name is deliberately unversioned so that
+      # /releases/latest/download/Still-Windows-Installer.exe keeps working across
+      # releases, the same way the macOS pkg link does.
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Still-Windows-Installer
+          path: dist/Windows/Installer/Still-Windows-Installer.exe
+          if-no-files-found: error
+
+      - name: Upload raw VST3 (for manual installs)
+        uses: actions/upload-artifact@v4
+        with:
+          name: Still-Windows-VST3
+          path: dist/Windows/VST3/
+          if-no-files-found: error
+
+      # Attaches to a release that ALREADY EXISTS and never creates one: the site
+      # links /releases/latest/download/Still-Installer.pkg, so a new release that
+      # holds only the exe would break the macOS download. Runs on a manual
+      # dispatch with release_tag, or a push whose commit message carries
+      # [attach-release vX.Y.Z].
+      - name: Attach installer to an existing release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+        run: |
+          TAG="$INPUT_TAG"
+          if [ -z "$TAG" ]; then
+            TAG=$(printf '%s' "$COMMIT_MSG" | sed -n 's/.*\[attach-release \(v[0-9][0-9.]*\)\].*/\1/p' | head -1)
+          fi
+          if [ -z "$TAG" ]; then echo "No release tag given - build only."; exit 0; fi
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null || { echo "::error::Release $TAG does not exist; refusing to create it"; exit 1; }
+          gh release upload "$TAG" dist/Windows/Installer/Still-Windows-Installer.exe --clobber --repo "$GITHUB_REPOSITORY"
+          sha256sum dist/Windows/Installer/Still-Windows-Installer.exe

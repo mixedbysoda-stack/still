@@ -111,7 +111,7 @@ target_include_directories(Still PRIVATE Source)
 if(BUILD_TESTS)
     juce_add_console_app(still_tests PRODUCT_NAME "still_tests")
     target_sources(still_tests PRIVATE Source/Tests/TestMain.cpp Source/Tests/RenderBattery.cpp)
-    target_compile_definitions(still_tests PUBLIC JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0)
+    target_compile_definitions(still_tests PUBLIC _USE_MATH_DEFINES JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0)
     target_include_directories(still_tests PRIVATE Source)
     target_link_libraries(still_tests PRIVATE
         juce::juce_dsp juce::juce_audio_basics juce::juce_audio_formats
@@ -121,7 +121,7 @@ endif()
 if(BUILD_TESTS)
     juce_add_console_app(still_repro PRODUCT_NAME "still_repro")
     target_sources(still_repro PRIVATE Source/Tests/ReproBugs.cpp)
-    target_compile_definitions(still_repro PUBLIC JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0)
+    target_compile_definitions(still_repro PUBLIC _USE_MATH_DEFINES JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0)
     target_include_directories(still_repro PRIVATE Source)
     target_link_libraries(still_repro PRIVATE
         juce::juce_dsp juce::juce_audio_basics
@@ -137,7 +137,7 @@ endif()
 if(BUILD_TESTS)
     juce_add_console_app(still_hostcheck PRODUCT_NAME "still_hostcheck")
     target_sources(still_hostcheck PRIVATE Source/Tests/HostCheck.cpp)
-    target_compile_definitions(still_hostcheck PUBLIC
+    target_compile_definitions(still_hostcheck PUBLIC _USE_MATH_DEFINES
         JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0 JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_AU=1)
     target_include_directories(still_hostcheck PRIVATE Source)
     target_link_libraries(still_hostcheck PRIVATE
