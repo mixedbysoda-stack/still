@@ -117,8 +117,9 @@ jobs:
           Invoke-WebRequest -Uri "https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Windows.zip" -OutFile pluginval.zip
           Expand-Archive pluginval.zip -DestinationPath pluginval -Force
           $pv = Get-ChildItem pluginval -Recurse -Filter pluginval.exe | Select-Object -First 1
-          & $pv.FullName --strictness-level 8 --verbose --output-dir "$env:GITHUB_WORKSPACE\pluginval-logs" --validate "$env:GITHUB_WORKSPACE\build\Still_artefacts\Release\VST3\Still.vst3"
-          if ($LASTEXITCODE -ne 0) { throw "pluginval failed" }
+          # pluginval is a GUI-subsystem exe: "&" does not wait for it, so wait explicitly.
+          $p = Start-Process -FilePath $pv.FullName -NoNewWindow -Wait -PassThru -ArgumentList @("--strictness-level","8","--verbose","--output-dir","$env:GITHUB_WORKSPACE\pluginval-logs","--validate","$env:GITHUB_WORKSPACE\build\Still_artefacts\Release\VST3\Still.vst3")
+          if ($p.ExitCode -ne 0) { throw "pluginval failed with exit code $($p.ExitCode)" }
 
       - name: Upload pluginval logs
         if: always()
